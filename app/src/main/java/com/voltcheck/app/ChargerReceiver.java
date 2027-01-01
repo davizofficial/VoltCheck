@@ -3,6 +3,7 @@ package com.voltcheck.app;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.util.Log;
 
@@ -36,22 +37,37 @@ public class ChargerReceiver extends BroadcastReceiver {
      */
     private void handlePowerConnected(Context context) {
         Log.d(TAG, "Power connected");
-        
-        // Kirim notifikasi
-        NotificationUtil.sendChargerConnectedNotification(context);
-        
-        // Start battery service
-        startBatteryService(context);
+
+        SharedPreferences prefs = context.getSharedPreferences("VoltCheckSettings", Context.MODE_PRIVATE);
+        boolean showNotifications = prefs.getBoolean("show_notifications", true);
+        boolean bgServiceEnabled = prefs.getBoolean("background_service", false);
+
+        if (showNotifications) {
+            NotificationUtil.sendChargerConnectedNotification(context);
+        }
+
+        if (bgServiceEnabled) {
+            startBatteryService(context);
+        }
     }
-    
+
     /**
      * Handle ketika charger dicabut
      */
     private void handlePowerDisconnected(Context context) {
         Log.d(TAG, "Power disconnected");
-        
-        // Kirim notifikasi
-        NotificationUtil.sendChargerDisconnectedNotification(context);
+
+        SharedPreferences prefs = context.getSharedPreferences("VoltCheckSettings", Context.MODE_PRIVATE);
+        boolean showNotifications = prefs.getBoolean("show_notifications", true);
+        boolean bgServiceEnabled = prefs.getBoolean("background_service", false);
+
+        if (showNotifications) {
+            NotificationUtil.sendChargerDisconnectedNotification(context);
+        }
+
+        if (!bgServiceEnabled) {
+            context.stopService(new Intent(context, BatteryService.class));
+        }
     }
     
     /**

@@ -61,6 +61,7 @@ public class SettingsActivity extends AppCompatActivity {
     
     // UI Components - Battery Info
     private SwitchCompat switchAlmostFull;
+    private SwitchCompat switchTimeToFull;
     private EditText etDesignCapacity;
     
     // UI Components - Measurement
@@ -145,6 +146,7 @@ public class SettingsActivity extends AppCompatActivity {
         
         // Battery Info
         switchAlmostFull = findViewById(R.id.switchAlmostFull);
+        switchTimeToFull = findViewById(R.id.switchTimeToFull);
         etDesignCapacity = findViewById(R.id.etDesignCapacity);
         
         // Measurement
@@ -243,8 +245,13 @@ public class SettingsActivity extends AppCompatActivity {
         sliderAlarmLevel.setValue(savedAlarmLevel);
         tvAlarmLevel.setText(String.format(getString(R.string.alarm_level_format), savedAlarmLevel));
         
-        // Load Show Time to Full
+        // Load Almost Full Alert
         switchAlmostFull.setChecked(prefs.getBoolean("alert_almost_full", false));
+
+        // Load Show Time to Full
+        if (switchTimeToFull != null) {
+            switchTimeToFull.setChecked(prefs.getBoolean("show_time_to_full", false));
+        }
         
         // Load Refresh Interval
         int refreshIntervalIndex = prefs.getInt("refresh_interval", 0);
@@ -357,8 +364,18 @@ public class SettingsActivity extends AppCompatActivity {
 
         // App Permissions Click
         findViewById(R.id.itemAppPermissions).setOnClickListener(v -> {
-            Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-            startActivity(intent);
+            try {
+                Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                startActivity(intent);
+            } catch (Exception e) {
+                try {
+                    Intent fallbackIntent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + getPackageName()));
+                    startActivity(fallbackIntent);
+                } catch (Exception ex) {
+                    Toast.makeText(this, "Unable to open battery optimization settings", Toast.LENGTH_SHORT).show();
+                }
+            }
         });
         
         // Terms of Service Click
@@ -465,12 +482,21 @@ public class SettingsActivity extends AppCompatActivity {
             prefs.edit().putInt("alarm_level", level).apply();
         });
         
-        // Show Time to Full Switch
+        // Almost Full Alert Switch
         switchAlmostFull.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (!buttonView.isPressed()) return;
             prefs.edit().putBoolean("alert_almost_full", isChecked).apply();
-            Toast.makeText(this, "Time to full " + (isChecked ? "enabled" : "disabled"), Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Almost full alert " + (isChecked ? "enabled" : "disabled"), Toast.LENGTH_SHORT).show();
         });
+
+        // Show Time to Full Switch
+        if (switchTimeToFull != null) {
+            switchTimeToFull.setOnCheckedChangeListener((buttonView, isChecked) -> {
+                if (!buttonView.isPressed()) return;
+                prefs.edit().putBoolean("show_time_to_full", isChecked).apply();
+                Toast.makeText(this, "Time to full " + (isChecked ? "enabled" : "disabled"), Toast.LENGTH_SHORT).show();
+            });
+        }
         
         // Design Capacity EditText
         etDesignCapacity.addTextChangedListener(new TextWatcher() {
