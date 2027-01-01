@@ -22,7 +22,8 @@ public class BootReceiver extends BroadcastReceiver {
 
         String action = intent.getAction();
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
-                || "android.intent.action.QUICKBOOT_POWERON".equals(action)) {
+                || "android.intent.action.QUICKBOOT_POWERON".equals(action)
+                || "com.voltcheck.app.RESTART_SERVICE".equals(action)) {
             SharedPreferences prefs = context.getSharedPreferences("VoltCheckSettings", Context.MODE_PRIVATE);
             boolean bgServiceEnabled = prefs.getBoolean("background_service", false);
 
