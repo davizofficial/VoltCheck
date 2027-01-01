@@ -1,6 +1,8 @@
 package com.voltcheck.app;
 
+import android.app.AlarmManager;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -13,6 +15,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 import android.media.MediaPlayer;
 import android.media.RingtoneManager;
@@ -140,6 +143,33 @@ public class BatteryService extends Service {
         } catch (Exception e) {}
     }
     
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        if (preferences != null && preferences.getBoolean("background_service", false)) {
+            try {
+                Intent restartIntent = new Intent(getApplicationContext(), BootReceiver.class);
+                restartIntent.setAction("com.voltcheck.app.RESTART_SERVICE");
+                PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                        getApplicationContext(),
+                        1003,
+                        restartIntent,
+                        PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE
+                );
+                AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                if (alarmManager != null) {
+                    alarmManager.set(
+                            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                            SystemClock.elapsedRealtime() + 1500,
+                            pendingIntent
+                    );
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to schedule service restart: " + e.getMessage());
+            }
+        }
+    }
+
     @Nullable
     @Override
     public IBinder onBind(Intent intent) {
@@ -202,7 +232,7 @@ public class BatteryService extends Service {
                 float amps = displayCurrent / 1000f;
                 currentStr = String.format(Locale.US, decimalPrecision ? "%.2f A" : "%.1f A", amps);
             } else {
-                currentStr = String.format(Locale.US, decimalPrecision ? "%.1f mA" : "%.0f mA", displayCurrent);
+                currentStr = String.format(Locale.US, "%.0f mA", displayCurrent);
             }
             String voltageStr = String.format(Locale.US, decimalPrecision ? "%.2f V" : "%.1f V", voltage);
             String tempStr = String.format(Locale.US, decimalPrecision ? "%.1f°C" : "%.0f°C", temperature);
