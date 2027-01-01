@@ -25,6 +25,7 @@ public class NotificationUtil {
     
     public static final int NOTIFICATION_ID_FOREGROUND = 1001;
     public static final int NOTIFICATION_ID_ALERT = 1002;
+    public static final int NOTIFICATION_ID_ALARM = 1003;
     
     /**
      * Membuat notification channels (diperlukan untuk Android O+)
@@ -261,14 +262,6 @@ public class NotificationUtil {
      * Mengirim notifikasi baterai hampir penuh (80%)
      */
     public static void sendBatteryAlmostFullAlert(Context context, int level) {
-        Intent intent = new Intent(context, MainActivity.class);
-        PendingIntent pendingIntent = PendingIntent.getActivity(
-                context,
-                0,
-                intent,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
-        );
-        
         Intent stopIntent = new Intent("com.voltcheck.app.STOP_ALARM");
         stopIntent.setPackage(context.getPackageName());
         PendingIntent stopPendingIntent = PendingIntent.getBroadcast(
@@ -277,36 +270,30 @@ public class NotificationUtil {
                 stopIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
         );
-        
+
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        manager.cancel(NOTIFICATION_ID_ALERT);
-        
+        if (manager == null) return;
+        manager.cancel(NOTIFICATION_ID_ALARM);
+
         Notification notification = new NotificationCompat.Builder(context, CHANNEL_ID_ALERTS)
                 .setContentTitle("🔋 Battery Almost Full")
-                .setContentText("Battery has reached " + level + "%.")
+                .setContentText("Battery has reached " + level + "%. Tap to stop alarm.")
                 .setSmallIcon(R.drawable.ic_notification)
-                .setContentIntent(pendingIntent)
-                .setAutoCancel(true)
-                .setOnlyAlertOnce(true)
+                .setContentIntent(stopPendingIntent)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .addAction(0, "Stop Alarm", stopPendingIntent)
                 .build();
-        
-        manager.notify(NOTIFICATION_ID_ALERT, notification);
+
+        manager.notify(NOTIFICATION_ID_ALARM, notification);
     }
-    
+
     /**
-     * Mengirim notifikasi baterai penuh (100%)
+     * Mengirim notifikasi baterai penuh (100% / alarm level) dengan tombol matikan alarm
      */
     public static void sendBatteryFullAlert(Context context, int level) {
-        Intent intent = new Intent(context, MainActivity.class);
-        PendingIntent pendingIntent = PendingIntent.getActivity(
-                context,
-                0,
-                intent,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
-        );
-        
         Intent stopIntent = new Intent("com.voltcheck.app.STOP_ALARM");
         stopIntent.setPackage(context.getPackageName());
         PendingIntent stopPendingIntent = PendingIntent.getBroadcast(
@@ -315,21 +302,23 @@ public class NotificationUtil {
                 stopIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
         );
-        
+
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        manager.cancel(NOTIFICATION_ID_ALERT);
-        
+        if (manager == null) return;
+        manager.cancel(NOTIFICATION_ID_ALARM);
+
         Notification notification = new NotificationCompat.Builder(context, CHANNEL_ID_ALERTS)
                 .setContentTitle("Battery Full!")
-                .setContentText("Battery has reached " + level + "%. Please unplug the charger.")
+                .setContentText("Battery has reached " + level + "%. Tap to turn off alarm or unplug charger.")
                 .setSmallIcon(R.drawable.ic_notification)
-                .setContentIntent(pendingIntent)
-                .setAutoCancel(true)
-                .setOnlyAlertOnce(true)
+                .setContentIntent(stopPendingIntent)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .addAction(0, "Stop Alarm", stopPendingIntent)
                 .build();
-        
-        manager.notify(NOTIFICATION_ID_ALERT, notification);
+
+        manager.notify(NOTIFICATION_ID_ALARM, notification);
     }
 }
