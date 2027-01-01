@@ -1,15 +1,18 @@
 package com.voltcheck.app;
 
+import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.media.AudioAttributes;
 import android.os.BatteryManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Build;
+import android.os.PowerManager;
 import android.util.Log;
 import android.media.MediaPlayer;
 import android.media.RingtoneManager;
@@ -22,6 +25,7 @@ import com.voltcheck.app.SettingsActivity;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Foreground Service untuk monitoring baterai di background
@@ -43,9 +47,12 @@ public class BatteryService extends Service {
     private long lastUnstableAlert = 0;
     private static final long ALERT_COOLDOWN = 60000; // 1 menit cooldown antar alert
     private boolean hasAlarmPlayed = false;
+    private boolean hasBatteryFullNotified = false;
     private boolean hasAlmostFullPlayed = false;
+    private boolean hasFastChargingAlerted = false;
     private MediaPlayer currentMediaPlayer = null;
     private boolean wasCharging = false;
+    private PowerManager.WakeLock wakeLock;
     
     private final android.content.BroadcastReceiver stopAlarmReceiver = new android.content.BroadcastReceiver() {
         @Override
@@ -71,6 +78,13 @@ public class BatteryService extends Service {
         
         // Buat notification channels
         NotificationUtil.createNotificationChannels(this);
+
+        // Acquire partial wake lock to prevent Android 9+ Doze throttling
+        PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (powerManager != null) {
+            wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoltCheck::BatteryMonitoringLock");
+            wakeLock.setReferenceCounted(false);
+        }
         
         // Register receiver to stop alarm
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -83,24 +97,44 @@ public class BatteryService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Log.d(TAG, "Service started");
-        
+
+        // Jika di-restart sistem (intent == null), pastikan fitur memang masih aktif
+        if (intent == null && !preferences.getBoolean("background_service", false)) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
         // Start foreground dengan notifikasi
-        startForeground(
-                NotificationUtil.NOTIFICATION_ID_FOREGROUND,
-                NotificationUtil.createForegroundNotification(this, "Monitoring aktif...")
-        );
-        
+        try {
+            startForeground(
+                    NotificationUtil.NOTIFICATION_ID_FOREGROUND,
+                    NotificationUtil.createForegroundNotification(this, "Monitoring aktif...")
+            );
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to start foreground service: " + e.getMessage());
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        if (wakeLock != null && !wakeLock.isHeld()) {
+            wakeLock.acquire();
+        }
+
         // Mulai monitoring
         startMonitoring();
-        
+
         return START_STICKY;
     }
-    
+
     @Override
     public void onDestroy() {
         super.onDestroy();
         Log.d(TAG, "Service destroyed");
         stopMonitoring();
+        stopAlarmSound();
+        if (wakeLock != null && wakeLock.isHeld()) {
+            wakeLock.release();
+        }
         try {
             unregisterReceiver(stopAlarmReceiver);
         } catch (Exception e) {}
@@ -116,7 +150,8 @@ public class BatteryService extends Service {
      * Memulai monitoring periodik
      */
     private void startMonitoring() {
-        long interval = SettingsActivity.getRefreshInterval(this);
+        stopMonitoring();
+        final long interval = SettingsActivity.getRefreshInterval(this);
         monitoringRunnable = new Runnable() {
             @Override
             public void run() {
@@ -141,12 +176,14 @@ public class BatteryService extends Service {
      */
     private void checkBatteryStatus() {
         try {
+            Intent batteryStatus = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+
             // Baca data baterai
             float current = getCurrentNow();
-            float voltage = getVoltageNow();
-            float temperature = getTemperature();
-            boolean isCharging = isCharging();
-            int level = getBatteryLevel();
+            float voltage = getVoltageNow(batteryStatus);
+            float temperature = getTemperature(batteryStatus);
+            boolean isCharging = isCharging(batteryStatus);
+            int level = getBatteryLevel(batteryStatus);
             
             // Format current dengan tanda yang benar
             // Positif saat charging, negatif saat discharging
@@ -157,25 +194,39 @@ public class BatteryService extends Service {
                 displayCurrent = -Math.abs(current);
             }
             
-            // Update foreground notification
-            String status = String.format("%.0f mA | %.2f V | %.1f°C", 
-                    displayCurrent, voltage, temperature);
+            // Update foreground notification sesuai unit & presisi desimal
+            int units = preferences.getInt("units", 0); // 0 = mA, 1 = Ampere
+            boolean decimalPrecision = preferences.getBoolean("decimal_precision", true);
+            String currentStr;
+            if (units == 1) {
+                float amps = displayCurrent / 1000f;
+                currentStr = String.format(Locale.US, decimalPrecision ? "%.2f A" : "%.1f A", amps);
+            } else {
+                currentStr = String.format(Locale.US, decimalPrecision ? "%.1f mA" : "%.0f mA", displayCurrent);
+            }
+            String voltageStr = String.format(Locale.US, decimalPrecision ? "%.2f V" : "%.1f V", voltage);
+            String tempStr = String.format(Locale.US, decimalPrecision ? "%.1f°C" : "%.0f°C", temperature);
+            String status = currentStr + " | " + voltageStr + " | " + tempStr;
             updateForegroundNotification(status);
-            
+
             if (isCharging && !wasCharging) {
                 // Just plugged in
                 if (level >= 80) hasAlmostFullPlayed = true;
+                if (level >= 100) hasBatteryFullNotified = true;
                 if (level >= preferences.getInt("alarm_level", 100)) hasAlarmPlayed = true;
+                hasFastChargingAlerted = false;
             }
             wasCharging = isCharging;
-            
+
             // Cek threshold jika sedang charging
             if (isCharging) {
                 checkThresholds(current, voltage, temperature, level);
             } else {
-                // Reset alarm flag if not charging
+                // Reset alarm flags if not charging
                 hasAlarmPlayed = false;
+                hasBatteryFullNotified = false;
                 hasAlmostFullPlayed = false;
+                hasFastChargingAlerted = false;
                 stopAlarmSound();
             }
             
@@ -189,59 +240,78 @@ public class BatteryService extends Service {
      */
     private void checkThresholds(float current, float voltage, float temperature, int level) {
         long currentTime = System.currentTimeMillis();
-        
+        boolean showNotifications = preferences.getBoolean("show_notifications", true);
+
         // Cek Alarm Baterai Penuh
         boolean alarmEnabled = preferences.getBoolean("alarm_full_charge", false);
         if (alarmEnabled) {
             int alarmLevel = preferences.getInt("alarm_level", 100);
             if (level >= alarmLevel && !hasAlarmPlayed) {
                 playAlarmSound();
-                NotificationUtil.sendBatteryFullAlert(this, level);
+                if (showNotifications) {
+                    NotificationUtil.sendBatteryFullAlert(this, level);
+                }
                 hasAlarmPlayed = true;
+                if (level >= 100) {
+                    hasBatteryFullNotified = true;
+                }
             }
         }
-        
+
+        // Cek Battery Full Alert (notifikasi tanpa alarm jika alarm tidak aktif)
+        boolean batteryFullAlert = preferences.getBoolean("alert_battery_full", true);
+        if (showNotifications && batteryFullAlert && level >= 100 && !hasBatteryFullNotified) {
+            NotificationUtil.sendBatteryFullAlert(this, level);
+            hasBatteryFullNotified = true;
+        }
+
         // Cek Almost Full (80%)
         boolean almostFullAlert = preferences.getBoolean("alert_almost_full", false);
         if (almostFullAlert && level >= 80 && !hasAlmostFullPlayed) {
-            NotificationUtil.sendBatteryAlmostFullAlert(this, level);
+            if (showNotifications) {
+                NotificationUtil.sendBatteryAlmostFullAlert(this, level);
+            }
             playAlarmSound(); // also play alarm sound for almost full
             hasAlmostFullPlayed = true;
         }
-        
+
         // Cek arus rendah
         float thresholdLowCurrent = preferences.getFloat("threshold_low_current", 500f);
-        if (current > 0 && current < thresholdLowCurrent) {
+        if (showNotifications && current > 0 && current < thresholdLowCurrent) {
             boolean alertEnabled = preferences.getBoolean("alert_slow_charging", true);
             if (alertEnabled && currentTime - lastLowCurrentAlert > ALERT_COOLDOWN) {
                 NotificationUtil.sendLowCurrentAlert(this, current);
                 lastLowCurrentAlert = currentTime;
             }
         }
-        
+
         // Cek suhu tinggi
         float thresholdHighTemp = preferences.getFloat("threshold_high_temp", 45f);
-        if (temperature > thresholdHighTemp) {
+        if (showNotifications && temperature > thresholdHighTemp) {
             boolean alertEnabled = preferences.getBoolean("alert_temperature", true);
             if (alertEnabled && currentTime - lastHighTempAlert > ALERT_COOLDOWN) {
                 NotificationUtil.sendHighTemperatureAlert(this, temperature);
                 lastHighTempAlert = currentTime;
             }
         }
-        
+
+        // Cek Fast Charging (> 2000 mA)
+        boolean fastChargingAlert = preferences.getBoolean("alert_fast_charging", true);
+        if (showNotifications && fastChargingAlert && current > 2000 && !hasFastChargingAlerted) {
+            NotificationUtil.sendFastChargingAlert(this, current);
+            hasFastChargingAlerted = true;
+        }
+
         // Cek stabilitas charging
         recentCurrentSamples.add(current);
         if (recentCurrentSamples.size() > STABILITY_SAMPLE_SIZE) {
             recentCurrentSamples.remove(0);
         }
-        
-        if (recentCurrentSamples.size() >= STABILITY_SAMPLE_SIZE) {
-            if (isChargingUnstable()) {
-                boolean alertEnabled = preferences.getBoolean("alert_fast_charging", true);
-                if (alertEnabled && current > 2000 && currentTime - lastUnstableAlert > ALERT_COOLDOWN) {
-                    NotificationUtil.sendUnstableChargingAlert(this); // You can modify this to say Fast Charging
-                    lastUnstableAlert = currentTime;
-                }
+
+        if (showNotifications && recentCurrentSamples.size() >= STABILITY_SAMPLE_SIZE) {
+            if (isChargingUnstable() && currentTime - lastUnstableAlert > ALERT_COOLDOWN) {
+                NotificationUtil.sendUnstableChargingAlert(this);
+                lastUnstableAlert = currentTime;
             }
         }
     }
@@ -269,6 +339,9 @@ public class BatteryService extends Service {
         float stdDev = (float) Math.sqrt(variance);
         
         // Jika coefficient of variation > 20%, dianggap tidak stabil
+        if (avg == 0f) {
+            return false;
+        }
         float cv = (stdDev / avg) * 100f;
         float thresholdStability = preferences.getFloat("threshold_stability", 80f);
         
@@ -280,10 +353,13 @@ public class BatteryService extends Service {
      */
     private void updateForegroundNotification(String status) {
         try {
-            startForeground(
-                    NotificationUtil.NOTIFICATION_ID_FOREGROUND,
-                    NotificationUtil.createForegroundNotification(this, status)
-            );
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.notify(
+                        NotificationUtil.NOTIFICATION_ID_FOREGROUND,
+                        NotificationUtil.createForegroundNotification(this, status)
+                );
+            }
         } catch (Exception e) {
             Log.e(TAG, "Error updating notification: " + e.getMessage());
         }
@@ -325,60 +401,38 @@ public class BatteryService extends Service {
         return Math.abs(current);
     }
 
-    private float getVoltageNow() {
-        try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            Intent batteryStatus = registerReceiver(null, filter);
-            if (batteryStatus != null) {
-                int voltage = batteryStatus.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
-                return voltage / 1000f; // Convert to V
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Error reading voltage: " + e.getMessage());
+    private float getVoltageNow(Intent batteryStatus) {
+        if (batteryStatus != null) {
+            int voltage = batteryStatus.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+            return voltage / 1000f; // Convert to V
         }
         return 0f;
     }
-    
-    private float getTemperature() {
-        try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            Intent batteryStatus = registerReceiver(null, filter);
-            if (batteryStatus != null) {
-                int temp = batteryStatus.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
-                return temp / 10f; // Convert to Celsius
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Error reading temperature: " + e.getMessage());
+
+    private float getTemperature(Intent batteryStatus) {
+        if (batteryStatus != null) {
+            int temp = batteryStatus.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+            return temp / 10f; // Convert to Celsius
         }
         return 0f;
     }
-    
-    private boolean isCharging() {
-        try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            Intent batteryStatus = registerReceiver(null, filter);
-            if (batteryStatus != null) {
-                int status = batteryStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
-                return status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                       status == BatteryManager.BATTERY_STATUS_FULL;
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Error checking charging status: " + e.getMessage());
+
+    private boolean isCharging(Intent batteryStatus) {
+        if (batteryStatus != null) {
+            int status = batteryStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+            return status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                   status == BatteryManager.BATTERY_STATUS_FULL;
         }
         return false;
     }
 
-    private int getBatteryLevel() {
-        try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            Intent batteryStatus = registerReceiver(null, filter);
-            if (batteryStatus != null) {
-                int level = batteryStatus.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-                int scale = batteryStatus.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+    private int getBatteryLevel(Intent batteryStatus) {
+        if (batteryStatus != null) {
+            int level = batteryStatus.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = batteryStatus.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            if (level >= 0 && scale > 0) {
                 return (int) ((level / (float) scale) * 100);
             }
-        } catch (Exception e) {
-            Log.e(TAG, "Error reading battery level: " + e.getMessage());
         }
         return 0;
     }
@@ -390,14 +444,19 @@ public class BatteryService extends Service {
             if (soundUri == null) {
                 soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
             }
-            
+
             currentMediaPlayer = new MediaPlayer();
             currentMediaPlayer.setDataSource(getApplicationContext(), soundUri);
-            currentMediaPlayer.setAudioStreamType(android.media.AudioManager.STREAM_ALARM);
+            currentMediaPlayer.setAudioAttributes(
+                    new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+            );
             currentMediaPlayer.setLooping(true);
             currentMediaPlayer.prepare();
             currentMediaPlayer.start();
-            
+
         } catch (Exception e) {
             Log.e(TAG, "Failed to play alarm: " + e.getMessage());
             e.printStackTrace();
