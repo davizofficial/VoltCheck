@@ -62,8 +62,9 @@ public class BatteryService extends Service {
         public void onReceive(Context context, Intent intent) {
             if ("com.voltcheck.app.STOP_ALARM".equals(intent.getAction())) {
                 stopAlarmSound();
-                android.app.NotificationManager manager = context.getSystemService(android.app.NotificationManager.class);
+                NotificationManager manager = context.getSystemService(NotificationManager.class);
                 if (manager != null) {
+                    manager.cancel(NotificationUtil.NOTIFICATION_ID_ALARM);
                     manager.cancel(NotificationUtil.NOTIFICATION_ID_ALERT);
                 }
             }
@@ -278,9 +279,7 @@ public class BatteryService extends Service {
             int alarmLevel = preferences.getInt("alarm_level", 100);
             if (level >= alarmLevel && !hasAlarmPlayed) {
                 playAlarmSound();
-                if (showNotifications) {
-                    NotificationUtil.sendBatteryFullAlert(this, level);
-                }
+                NotificationUtil.sendBatteryFullAlert(this, level);
                 hasAlarmPlayed = true;
                 if (level >= 100) {
                     hasBatteryFullNotified = true;
@@ -298,9 +297,7 @@ public class BatteryService extends Service {
         // Cek Almost Full (80%)
         boolean almostFullAlert = preferences.getBoolean("alert_almost_full", false);
         if (almostFullAlert && level >= 80 && !hasAlmostFullPlayed) {
-            if (showNotifications) {
-                NotificationUtil.sendBatteryAlmostFullAlert(this, level);
-            }
+            NotificationUtil.sendBatteryAlmostFullAlert(this, level);
             playAlarmSound(); // also play alarm sound for almost full
             hasAlmostFullPlayed = true;
         }
@@ -470,13 +467,28 @@ public class BatteryService extends Service {
     private void playAlarmSound() {
         try {
             stopAlarmSound(); // Stop previous if any
-            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            String savedUriStr = preferences.getString("alarm_sound_uri", "");
+            Uri soundUri = savedUriStr.isEmpty() ? null : Uri.parse(savedUriStr);
+
             if (soundUri == null) {
-                soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                if (soundUri == null) {
+                    soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                }
             }
 
             currentMediaPlayer = new MediaPlayer();
-            currentMediaPlayer.setDataSource(getApplicationContext(), soundUri);
+            try {
+                currentMediaPlayer.setDataSource(getApplicationContext(), soundUri);
+            } catch (Exception customUriError) {
+                // Fallback ke suara alarm default jika URI custom gagal/dihapus
+                Uri fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                if (fallbackUri == null) {
+                    fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                }
+                currentMediaPlayer.reset();
+                currentMediaPlayer.setDataSource(getApplicationContext(), fallbackUri);
+            }
             currentMediaPlayer.setAudioAttributes(
                     new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ALARM)
@@ -492,7 +504,7 @@ public class BatteryService extends Service {
             e.printStackTrace();
         }
     }
-    
+
     public void stopAlarmSound() {
         try {
             if (currentMediaPlayer != null) {
@@ -501,6 +513,10 @@ public class BatteryService extends Service {
                 }
                 currentMediaPlayer.release();
                 currentMediaPlayer = null;
+            }
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel(NotificationUtil.NOTIFICATION_ID_ALARM);
             }
         } catch (Exception e) {
             e.printStackTrace();
