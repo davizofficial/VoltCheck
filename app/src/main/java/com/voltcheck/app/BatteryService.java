@@ -23,6 +23,7 @@ import android.net.Uri;
 
 import androidx.annotation.Nullable;
 
+import com.voltcheck.app.utils.ErrorLogger;
 import com.voltcheck.app.utils.NotificationUtil;
 import com.voltcheck.app.SettingsActivity;
 
@@ -115,7 +116,7 @@ public class BatteryService extends Service {
                     NotificationUtil.createForegroundNotification(this, "Monitoring aktif...")
             );
         } catch (Exception e) {
-            Log.e(TAG, "Failed to start foreground service: " + e.getMessage());
+            ErrorLogger.log(this, TAG, "Failed to start foreground service", e);
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -166,7 +167,7 @@ public class BatteryService extends Service {
                     );
                 }
             } catch (Exception e) {
-                Log.e(TAG, "Failed to schedule service restart: " + e.getMessage());
+                ErrorLogger.log(this, TAG, "Failed to schedule service restart in onTaskRemoved", e);
             }
         }
     }
@@ -252,6 +253,7 @@ public class BatteryService extends Service {
             // Cek threshold jika sedang charging
             if (isCharging) {
                 checkThresholds(current, voltage, temperature, level);
+                ensureAlarmNotificationVisible(level);
             } else {
                 // Reset alarm flags if not charging
                 hasAlarmPlayed = false;
@@ -500,8 +502,29 @@ public class BatteryService extends Service {
             currentMediaPlayer.start();
 
         } catch (Exception e) {
-            Log.e(TAG, "Failed to play alarm: " + e.getMessage());
-            e.printStackTrace();
+            ErrorLogger.log(this, TAG, "Failed to play alarm", e);
+        }
+    }
+
+    private void ensureAlarmNotificationVisible(int level) {
+        try {
+            if (currentMediaPlayer != null && currentMediaPlayer.isPlaying()) {
+                NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (manager != null) {
+                    boolean found = false;
+                    for (android.service.notification.StatusBarNotification sbn : manager.getActiveNotifications()) {
+                        if (sbn.getId() == NotificationUtil.NOTIFICATION_ID_ALARM) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        NotificationUtil.sendBatteryFullAlert(this, level);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            ErrorLogger.log(this, TAG, "Failed to verify alarm notification visibility", e);
         }
     }
 
