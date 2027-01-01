@@ -7,6 +7,8 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import android.util.Log;
 
+import com.voltcheck.app.utils.ErrorLogger;
+
 /**
  * BroadcastReceiver untuk memulai ulang BatteryService setelah perangkat boot
  */
@@ -22,7 +24,8 @@ public class BootReceiver extends BroadcastReceiver {
 
         String action = intent.getAction();
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
-                || "android.intent.action.QUICKBOOT_POWERON".equals(action)) {
+                || "android.intent.action.QUICKBOOT_POWERON".equals(action)
+                || "com.voltcheck.app.RESTART_SERVICE".equals(action)) {
             SharedPreferences prefs = context.getSharedPreferences("VoltCheckSettings", Context.MODE_PRIVATE);
             boolean bgServiceEnabled = prefs.getBoolean("background_service", false);
 
@@ -36,7 +39,7 @@ public class BootReceiver extends BroadcastReceiver {
                     }
                     Log.d(TAG, "BatteryService restarted after boot");
                 } catch (Exception e) {
-                    Log.e(TAG, "Failed to restart BatteryService after boot: " + e.getMessage());
+                    ErrorLogger.log(context, TAG, "Failed to restart BatteryService after boot/restart", e);
                 }
             }
         }

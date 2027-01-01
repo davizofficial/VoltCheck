@@ -22,6 +22,18 @@
         <!-- Text colors -->
         <item name="android:textColorPrimary">@color/text_dark</item>
         <item name="android:textColorSecondary">@color/gray_text</item>
+
+        <!-- Dialog Animation -->
+        <item name="materialAlertDialogTheme">@style/VoltCheckAlertDialogTheme</item>
+    </style>
+
+    <style name="VoltCheckAlertDialogTheme" parent="ThemeOverlay.MaterialComponents.MaterialAlertDialog">
+        <item name="android:windowAnimationStyle">@style/VoltCheckDialogAnimation</item>
+    </style>
+
+    <style name="VoltCheckDialogAnimation">
+        <item name="android:windowEnterAnimation">@anim/dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/dialog_exit</item>
     </style>
 
     <!-- Purple Switch Theme -->

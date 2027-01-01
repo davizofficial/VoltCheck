@@ -3,6 +3,8 @@ package com.voltcheck.app;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,6 +23,8 @@ import android.text.TextWatcher;
 import android.text.Editable;
 import com.google.android.material.slider.Slider;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.SwitchCompat;
 
@@ -34,7 +38,6 @@ import java.util.Date;
 import java.util.Locale;
 
 import com.voltcheck.app.utils.LocaleHelper;
-import com.voltcheck.app.utils.BatteryDataLogger;
 
 /**
  * SettingsActivity - Halaman pengaturan aplikasi
@@ -43,11 +46,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     private static final String PREFS_NAME = "VoltCheckSettings";
     private SharedPreferences prefs;
-    
-    // UI Components - General
-    private Spinner spinnerLanguage;
-    private Spinner spinnerTheme;
-    
+
     // UI Components - Notifications
     private SwitchCompat switchFastCharging;
     private SwitchCompat switchSlowCharging;
@@ -58,6 +57,8 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchCompat switchFullChargeAlarm;
     private Slider sliderAlarmLevel;
     private TextView tvAlarmLevel;
+    private TextView tvAlarmSoundValue;
+    private ActivityResultLauncher<Intent> ringtonePickerLauncher;
     
     // UI Components - Battery Info
     private SwitchCompat switchAlmostFull;
@@ -65,21 +66,13 @@ public class SettingsActivity extends AppCompatActivity {
     private EditText etDesignCapacity;
     
     // UI Components - Measurement
-    
-    // UI Components - Measurement
-    private Spinner spinnerUnits;
     private SwitchCompat switchDecimalPrecision;
-    
-    // UI Components - Data
-    private SwitchCompat switchSessionSummary;
-    // btnExportData removed - now using LinearLayout directly
-    
+
     // UI Components - Permissions
     private SwitchCompat switchBackgroundService;
-    
+
     // UI Components - About
     private TextView tvAppVersion;
-    private TextView tvDeveloper;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -106,7 +99,23 @@ public class SettingsActivity extends AppCompatActivity {
         
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_settings);
-        
+
+        ringtonePickerLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                        Uri uri;
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            uri = result.getData().getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri.class);
+                        } else {
+                            uri = result.getData().getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+                        }
+                        prefs.edit().putString("alarm_sound_uri", uri != null ? uri.toString() : "").apply();
+                        updateAlarmSoundLabel(uri);
+                    }
+                }
+        );
+
         // Initialize views
         initializeViews();
         
@@ -128,11 +137,7 @@ public class SettingsActivity extends AppCompatActivity {
     private void initializeViews() {
         // Back button
         findViewById(R.id.btnBack).setOnClickListener(v -> finish());
-        
-        // General
-        spinnerLanguage = findViewById(R.id.spinnerLanguage);
-        spinnerTheme = findViewById(R.id.spinnerTheme);
-        
+
         // Notifications
         switchFastCharging = findViewById(R.id.switchFastCharging);
         switchSlowCharging = findViewById(R.id.switchSlowCharging);
@@ -143,6 +148,7 @@ public class SettingsActivity extends AppCompatActivity {
         switchFullChargeAlarm = findViewById(R.id.switchFullChargeAlarm);
         sliderAlarmLevel = findViewById(R.id.sliderAlarmLevel);
         tvAlarmLevel = findViewById(R.id.tvAlarmLevel);
+        tvAlarmSoundValue = findViewById(R.id.tvAlarmSoundValue);
         
         // Battery Info
         switchAlmostFull = findViewById(R.id.switchAlmostFull);
@@ -150,22 +156,14 @@ public class SettingsActivity extends AppCompatActivity {
         etDesignCapacity = findViewById(R.id.etDesignCapacity);
         
         // Measurement
-        
-        // Measurement
-        spinnerUnits = findViewById(R.id.spinnerUnits);
         switchDecimalPrecision = findViewById(R.id.switchDecimalPrecision);
-        
-        // Data
-        switchSessionSummary = findViewById(R.id.switchSessionSummary);
-        // btnExportData is now a LinearLayout, not a Button
-        
+
         // Permissions
         switchBackgroundService = findViewById(R.id.switchBackgroundService);
-        
+
         // About
         tvAppVersion = findViewById(R.id.tvAppVersion);
-        tvDeveloper = findViewById(R.id.tvDeveloper);
-        
+
         // Set app version
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
@@ -173,41 +171,6 @@ public class SettingsActivity extends AppCompatActivity {
         } catch (Exception e) {
             tvAppVersion.setText("1.0");
         }
-        
-        // tvDeveloper is hidden in new UI
-        if (tvDeveloper != null) {
-            tvDeveloper.setText("github.com/davizofficial");
-        }
-        
-        // Setup spinners
-        setupSpinners();
-    }
-    
-    /**
-     * Setup all spinners with data
-     */
-    private void setupSpinners() {
-        // Language spinner
-        ArrayAdapter<CharSequence> languageAdapter = ArrayAdapter.createFromResource(
-            this, R.array.language_options, android.R.layout.simple_spinner_item
-        );
-        languageAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinnerLanguage.setAdapter(languageAdapter);
-        
-        // Theme spinner
-        ArrayAdapter<CharSequence> themeAdapter = ArrayAdapter.createFromResource(
-            this, R.array.theme_options, android.R.layout.simple_spinner_item
-        );
-        themeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinnerTheme.setAdapter(themeAdapter);
-        
-
-        // Units spinner
-        ArrayAdapter<CharSequence> unitsAdapter = ArrayAdapter.createFromResource(
-            this, R.array.units_options, android.R.layout.simple_spinner_item
-        );
-        unitsAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinnerUnits.setAdapter(unitsAdapter);
     }
     
     /**
@@ -244,6 +207,9 @@ public class SettingsActivity extends AppCompatActivity {
         int savedAlarmLevel = prefs.getInt("alarm_level", 100);
         sliderAlarmLevel.setValue(savedAlarmLevel);
         tvAlarmLevel.setText(String.format(getString(R.string.alarm_level_format), savedAlarmLevel));
+
+        String savedSoundUri = prefs.getString("alarm_sound_uri", "");
+        updateAlarmSoundLabel(savedSoundUri.isEmpty() ? null : Uri.parse(savedSoundUri));
         
         // Load Almost Full Alert
         switchAlmostFull.setChecked(prefs.getBoolean("alert_almost_full", false));
@@ -282,31 +248,6 @@ public class SettingsActivity extends AppCompatActivity {
         } catch (Exception e) {
             tvAppVersion.setText("1.0");
         }
-        
-        // Hidden spinners for compatibility
-        if (language.equals("in")) {
-            spinnerLanguage.setSelection(1);
-        } else {
-            spinnerLanguage.setSelection(0);
-        }
-        spinnerTheme.setSelection(prefs.getInt("theme", 2));
-        
-        // Hidden switches for compatibility
-        switchFastCharging.setChecked(prefs.getBoolean("alert_fast_charging", true));
-        switchTemperature.setChecked(prefs.getBoolean("alert_temperature", true));
-        switchFullChargeAlarm.setChecked(prefs.getBoolean("alarm_full_charge", false));
-        
-        int alarmLevel = prefs.getInt("alarm_level", 100);
-        sliderAlarmLevel.setValue(alarmLevel);
-        tvAlarmLevel.setText(String.format(getString(R.string.alarm_level_format), alarmLevel));
-        
-        switchAlmostFull.setChecked(prefs.getBoolean("alert_almost_full", false));
-        etDesignCapacity.setText(String.valueOf(prefs.getInt("design_capacity", 4500)));
-        
-        spinnerUnits.setSelection(prefs.getInt("units", 0));
-        switchDecimalPrecision.setChecked(prefs.getBoolean("decimal_precision", true));
-        switchSessionSummary.setChecked(prefs.getBoolean("session_summary", false));
-        switchBackgroundService.setChecked(prefs.getBoolean("background_service", false));
     }
     
     /**
@@ -481,6 +422,26 @@ public class SettingsActivity extends AppCompatActivity {
             tvAlarmLevel.setText(String.format(getString(R.string.alarm_level_format), level));
             prefs.edit().putInt("alarm_level", level).apply();
         });
+
+        // Alarm Sound Picker
+        findViewById(R.id.itemAlarmSound).setOnClickListener(v -> {
+            try {
+                String savedUriStr = prefs.getString("alarm_sound_uri", "");
+                Uri existingUri = savedUriStr.isEmpty()
+                        ? RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                        : Uri.parse(savedUriStr);
+
+                Intent intent = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
+                intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL);
+                intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, getString(R.string.set_alarm_sound));
+                intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true);
+                intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false);
+                intent.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri);
+                ringtonePickerLauncher.launch(intent);
+            } catch (Exception e) {
+                Toast.makeText(this, "Unable to open sound picker", Toast.LENGTH_SHORT).show();
+            }
+        });
         
         // Almost Full Alert Switch
         switchAlmostFull.setOnCheckedChangeListener((buttonView, isChecked) -> {
@@ -557,62 +518,41 @@ public class SettingsActivity extends AppCompatActivity {
                 } else {
                     startService(serviceIntent);
                 }
+                ServiceWatchdogWorker.schedule(SettingsActivity.this);
                 Toast.makeText(this, "Background service enabled", Toast.LENGTH_SHORT).show();
             } else {
                 // Stop background service
                 stopService(serviceIntent);
+                ServiceWatchdogWorker.cancel(SettingsActivity.this);
                 Toast.makeText(this, "Background service disabled", Toast.LENGTH_SHORT).show();
             }
         });
-        
 
-        // Data
-        switchSessionSummary.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            prefs.edit().putBoolean("session_summary", isChecked).apply();
-            Toast.makeText(this, "Session summary " + (isChecked ? "enabled" : "disabled"), Toast.LENGTH_SHORT).show();
-        });
-        
-        // Export Data Click - already added above in new listeners section
-        
-        // Permissions - Battery Optimization
-        findViewById(R.id.btnBatteryOptimization).setOnClickListener(v -> {
-            Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-            startActivity(intent);
-        });
-        
-
-        // About - Change Log
-        findViewById(R.id.btnChangeLog).setOnClickListener(v -> showChangeLog());
-        
         // About - Privacy Policy
         findViewById(R.id.btnPrivacyPolicy).setOnClickListener(v -> showPrivacyPolicy());
     }
     
-    /**
-     * Export data to CSV
-     */
-
-    /**
-     * Show change log dialog
-     */
-    private void showChangeLog() {
-        String changeLog = "Version 1.0.0\n" +
-                "• Battery current monitoring\n" +
-                "• Voltage and temperature tracking\n" +
-                "• Real-time measurements\n" +
-                "• Min/Max tracking\n" +
-                "• Dynamic progress bar\n" +
-                "• Settings page\n" +
-                "• Export data to CSV\n" +
-                "• Modern Material Design UI";
-        
-        new MaterialAlertDialogBuilder(this)
-            .setTitle("Change Log")
-            .setMessage(changeLog)
-            .setPositiveButton("OK", null)
-            .show();
+    private void updateAlarmSoundLabel(Uri uri) {
+        if (tvAlarmSoundValue == null) return;
+        if (uri == null) {
+            tvAlarmSoundValue.setText(getString(R.string.set_alarm_sound_default));
+            return;
+        }
+        try {
+            Ringtone ringtone = RingtoneManager.getRingtone(this, uri);
+            if (ringtone != null) {
+                String title = ringtone.getTitle(this);
+                tvAlarmSoundValue.setText(title != null && !title.isEmpty()
+                        ? title
+                        : getString(R.string.set_alarm_sound_default));
+            } else {
+                tvAlarmSoundValue.setText(getString(R.string.set_alarm_sound_default));
+            }
+        } catch (Exception e) {
+            tvAlarmSoundValue.setText(getString(R.string.set_alarm_sound_default));
+        }
     }
-    
+
     /**
      * Show privacy policy dialog
      */
@@ -647,5 +587,11 @@ public class SettingsActivity extends AppCompatActivity {
     public boolean onSupportNavigateUp() {
         finish();
         return true;
+    }
+
+    @Override
+    public void finish() {
+        super.finish();
+        overridePendingTransition(R.anim.slide_in_left_fade, R.anim.slide_out_right_fade);
     }
 }

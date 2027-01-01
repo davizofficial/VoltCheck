@@ -23,5 +23,8 @@
         <!-- Text colors -->
         <item name="android:textColorPrimary">@color/text_dark</item>
         <item name="android:textColorSecondary">@color/gray_text</item>
+
+        <!-- Dialog Animation -->
+        <item name="materialAlertDialogTheme">@style/VoltCheckAlertDialogTheme</item>
     </style>
 </resources>

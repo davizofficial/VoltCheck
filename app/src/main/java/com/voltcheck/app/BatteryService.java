@@ -1,6 +1,8 @@
 package com.voltcheck.app;
 
+import android.app.AlarmManager;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -13,6 +15,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 import android.media.MediaPlayer;
 import android.media.RingtoneManager;
@@ -20,6 +23,7 @@ import android.net.Uri;
 
 import androidx.annotation.Nullable;
 
+import com.voltcheck.app.utils.ErrorLogger;
 import com.voltcheck.app.utils.NotificationUtil;
 import com.voltcheck.app.SettingsActivity;
 
@@ -59,8 +63,9 @@ public class BatteryService extends Service {
         public void onReceive(Context context, Intent intent) {
             if ("com.voltcheck.app.STOP_ALARM".equals(intent.getAction())) {
                 stopAlarmSound();
-                android.app.NotificationManager manager = context.getSystemService(android.app.NotificationManager.class);
+                NotificationManager manager = context.getSystemService(NotificationManager.class);
                 if (manager != null) {
+                    manager.cancel(NotificationUtil.NOTIFICATION_ID_ALARM);
                     manager.cancel(NotificationUtil.NOTIFICATION_ID_ALERT);
                 }
             }
@@ -111,7 +116,7 @@ public class BatteryService extends Service {
                     NotificationUtil.createForegroundNotification(this, "Monitoring aktif...")
             );
         } catch (Exception e) {
-            Log.e(TAG, "Failed to start foreground service: " + e.getMessage());
+            ErrorLogger.log(this, TAG, "Failed to start foreground service", e);
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -140,6 +145,33 @@ public class BatteryService extends Service {
         } catch (Exception e) {}
     }
     
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        if (preferences != null && preferences.getBoolean("background_service", false)) {
+            try {
+                Intent restartIntent = new Intent(getApplicationContext(), BootReceiver.class);
+                restartIntent.setAction("com.voltcheck.app.RESTART_SERVICE");
+                PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                        getApplicationContext(),
+                        1003,
+                        restartIntent,
+                        PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE
+                );
+                AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                if (alarmManager != null) {
+                    alarmManager.set(
+                            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                            SystemClock.elapsedRealtime() + 1500,
+                            pendingIntent
+                    );
+                }
+            } catch (Exception e) {
+                ErrorLogger.log(this, TAG, "Failed to schedule service restart in onTaskRemoved", e);
+            }
+        }
+    }
+
     @Nullable
     @Override
     public IBinder onBind(Intent intent) {
@@ -202,7 +234,7 @@ public class BatteryService extends Service {
                 float amps = displayCurrent / 1000f;
                 currentStr = String.format(Locale.US, decimalPrecision ? "%.2f A" : "%.1f A", amps);
             } else {
-                currentStr = String.format(Locale.US, decimalPrecision ? "%.1f mA" : "%.0f mA", displayCurrent);
+                currentStr = String.format(Locale.US, "%.0f mA", displayCurrent);
             }
             String voltageStr = String.format(Locale.US, decimalPrecision ? "%.2f V" : "%.1f V", voltage);
             String tempStr = String.format(Locale.US, decimalPrecision ? "%.1f°C" : "%.0f°C", temperature);
@@ -221,6 +253,7 @@ public class BatteryService extends Service {
             // Cek threshold jika sedang charging
             if (isCharging) {
                 checkThresholds(current, voltage, temperature, level);
+                ensureAlarmNotificationVisible(level);
             } else {
                 // Reset alarm flags if not charging
                 hasAlarmPlayed = false;
@@ -248,9 +281,7 @@ public class BatteryService extends Service {
             int alarmLevel = preferences.getInt("alarm_level", 100);
             if (level >= alarmLevel && !hasAlarmPlayed) {
                 playAlarmSound();
-                if (showNotifications) {
-                    NotificationUtil.sendBatteryFullAlert(this, level);
-                }
+                NotificationUtil.sendBatteryFullAlert(this, level);
                 hasAlarmPlayed = true;
                 if (level >= 100) {
                     hasBatteryFullNotified = true;
@@ -268,9 +299,7 @@ public class BatteryService extends Service {
         // Cek Almost Full (80%)
         boolean almostFullAlert = preferences.getBoolean("alert_almost_full", false);
         if (almostFullAlert && level >= 80 && !hasAlmostFullPlayed) {
-            if (showNotifications) {
-                NotificationUtil.sendBatteryAlmostFullAlert(this, level);
-            }
+            NotificationUtil.sendBatteryAlmostFullAlert(this, level);
             playAlarmSound(); // also play alarm sound for almost full
             hasAlmostFullPlayed = true;
         }
@@ -440,13 +469,28 @@ public class BatteryService extends Service {
     private void playAlarmSound() {
         try {
             stopAlarmSound(); // Stop previous if any
-            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            String savedUriStr = preferences.getString("alarm_sound_uri", "");
+            Uri soundUri = savedUriStr.isEmpty() ? null : Uri.parse(savedUriStr);
+
             if (soundUri == null) {
-                soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                if (soundUri == null) {
+                    soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                }
             }
 
             currentMediaPlayer = new MediaPlayer();
-            currentMediaPlayer.setDataSource(getApplicationContext(), soundUri);
+            try {
+                currentMediaPlayer.setDataSource(getApplicationContext(), soundUri);
+            } catch (Exception customUriError) {
+                // Fallback ke suara alarm default jika URI custom gagal/dihapus
+                Uri fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+                if (fallbackUri == null) {
+                    fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                }
+                currentMediaPlayer.reset();
+                currentMediaPlayer.setDataSource(getApplicationContext(), fallbackUri);
+            }
             currentMediaPlayer.setAudioAttributes(
                     new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ALARM)
@@ -458,11 +502,32 @@ public class BatteryService extends Service {
             currentMediaPlayer.start();
 
         } catch (Exception e) {
-            Log.e(TAG, "Failed to play alarm: " + e.getMessage());
-            e.printStackTrace();
+            ErrorLogger.log(this, TAG, "Failed to play alarm", e);
         }
     }
-    
+
+    private void ensureAlarmNotificationVisible(int level) {
+        try {
+            if (currentMediaPlayer != null && currentMediaPlayer.isPlaying()) {
+                NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (manager != null) {
+                    boolean found = false;
+                    for (android.service.notification.StatusBarNotification sbn : manager.getActiveNotifications()) {
+                        if (sbn.getId() == NotificationUtil.NOTIFICATION_ID_ALARM) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        NotificationUtil.sendBatteryFullAlert(this, level);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            ErrorLogger.log(this, TAG, "Failed to verify alarm notification visibility", e);
+        }
+    }
+
     public void stopAlarmSound() {
         try {
             if (currentMediaPlayer != null) {
@@ -471,6 +536,10 @@ public class BatteryService extends Service {
                 }
                 currentMediaPlayer.release();
                 currentMediaPlayer = null;
+            }
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel(NotificationUtil.NOTIFICATION_ID_ALARM);
             }
         } catch (Exception e) {
             e.printStackTrace();

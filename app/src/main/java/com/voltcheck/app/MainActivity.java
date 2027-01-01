@@ -35,13 +35,10 @@ import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import com.google.android.material.slider.Slider;
 import com.voltcheck.app.utils.NotificationUtil;
 import com.voltcheck.app.utils.LocaleHelper;
-import com.voltcheck.app.utils.BatteryDataLogger;
 import java.util.Locale;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * MainActivity - Tampilan utama untuk monitoring realtime
@@ -80,7 +77,6 @@ public class MainActivity extends AppCompatActivity {
     private List<Float> currentSamples = new ArrayList<>();
     private float minCurrent = Float.MAX_VALUE;
     private float maxCurrent = Float.MIN_VALUE;
-    private final ExecutorService logExecutor = Executors.newSingleThreadExecutor();
     
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -150,6 +146,7 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 startService(serviceIntent);
             }
+            ServiceWatchdogWorker.schedule(this);
         }
         startMonitoring();
     }
@@ -158,12 +155,6 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         stopMonitoring();
-    }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        logExecutor.shutdownNow();
     }
     
     /**
@@ -353,7 +344,7 @@ public class MainActivity extends AppCompatActivity {
                 float shownCurrent = units == 1 ? (displayCurrent / 1000f) : displayCurrent;
                 String mainFormat = units == 1
                         ? (decimalPrecision ? "%.2f" : "%.1f")
-                        : (decimalPrecision ? "%.1f" : "%.0f");
+                        : "%.0f";
                 tvCurrentMain.setText(String.format(Locale.US, mainFormat, shownCurrent));
 
                 // Track min/max (disimpan dalam mA, ditampilkan sesuai unit & presisi)
@@ -441,18 +432,6 @@ public class MainActivity extends AppCompatActivity {
             
             // Update charts
             updateCharts(current, voltage, temperature, level);
-            
-            // Log data for export on background thread (every 10 seconds to avoid too much data)
-            if (chartIndex % 10 == 0) {
-                final float logCurrent = current;
-                final float logVoltage = voltage;
-                final float logTemp = temperature;
-                final int logLevel = level;
-                final String logStatus = statusText;
-                logExecutor.execute(() ->
-                        BatteryDataLogger.logData(MainActivity.this, logCurrent, logVoltage, logTemp, logLevel, logStatus)
-                );
-            }
             
         } catch (Exception e) {
             Log.e(TAG, "Error updating battery info: " + e.getMessage());
@@ -625,9 +604,11 @@ public class MainActivity extends AppCompatActivity {
                     .getConstructor(Context.class).newInstance(this);
             double batteryCapacity = (double) Class.forName("com.android.internal.os.PowerProfile")
                     .getMethod("getBatteryCapacity").invoke(powerProfile);
-            return (int) batteryCapacity;
+            if (batteryCapacity > 0) {
+                return (int) batteryCapacity;
+            }
         } catch (Exception e) {}
-        return 0;
+        return preferences.getInt("design_capacity", 4500);
     }
 
     private boolean isCharging(Intent batteryStatus) {
@@ -646,6 +627,7 @@ public class MainActivity extends AppCompatActivity {
     private void openSettings() {
         Intent intent = new Intent(this, SettingsActivity.class);
         startActivity(intent);
+        overridePendingTransition(R.anim.slide_in_right_fade, R.anim.slide_out_left_fade);
     }
     
     @Override
