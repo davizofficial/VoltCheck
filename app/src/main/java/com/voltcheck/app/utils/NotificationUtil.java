@@ -138,6 +138,36 @@ public class NotificationUtil {
     }
     
     /**
+     * Mengirim notifikasi fast charging terdeteksi
+     */
+    public static void sendFastChargingAlert(Context context, float current) {
+        Intent intent = new Intent(context, MainActivity.class);
+        PendingIntent pendingIntent = PendingIntent.getActivity(
+                context,
+                0,
+                intent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+        );
+
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return;
+
+        manager.cancel(NOTIFICATION_ID_ALERT);
+
+        Notification notification = new NotificationCompat.Builder(context, CHANNEL_ID_ALERTS)
+                .setContentTitle("⚡ Fast Charging Active")
+                .setContentText(String.format("Arus pengisian cepat terdeteksi: %.0f mA.", current))
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .build();
+
+        manager.notify(NOTIFICATION_ID_ALERT, notification);
+    }
+
+    /**
      * Mengirim notifikasi charging tidak stabil
      */
     public static void sendUnstableChargingAlert(Context context) {
