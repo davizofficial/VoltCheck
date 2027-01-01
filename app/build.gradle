@@ -29,7 +29,6 @@ android {
         debug {
             minifyEnabled false
             shrinkResources false
-            signingConfig signingConfigs.release
         }
         release {
             minifyEnabled true
