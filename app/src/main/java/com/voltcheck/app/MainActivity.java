@@ -600,13 +600,6 @@ public class MainActivity extends AppCompatActivity {
                 int capacity = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
                 if (capacity > 0) return capacity / 1000;
             }
-            Object powerProfile = Class.forName("com.android.internal.os.PowerProfile")
-                    .getConstructor(Context.class).newInstance(this);
-            double batteryCapacity = (double) Class.forName("com.android.internal.os.PowerProfile")
-                    .getMethod("getBatteryCapacity").invoke(powerProfile);
-            if (batteryCapacity > 0) {
-                return (int) batteryCapacity;
-            }
         } catch (Exception e) {}
         return preferences.getInt("design_capacity", 4500);
     }
