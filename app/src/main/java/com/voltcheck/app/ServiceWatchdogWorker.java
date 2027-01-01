@@ -13,6 +13,8 @@ import androidx.work.WorkManager;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
+import com.voltcheck.app.utils.ErrorLogger;
+
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -41,7 +43,7 @@ public class ServiceWatchdogWorker extends Worker {
                     context.startService(serviceIntent);
                 }
             } catch (Exception e) {
-                Log.e(TAG, "Watchdog failed to start BatteryService: " + e.getMessage());
+                ErrorLogger.log(context, TAG, "Watchdog failed to start BatteryService", e);
             }
         }
         return Result.success();
