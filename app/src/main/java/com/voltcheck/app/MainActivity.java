@@ -1,9 +1,11 @@
 package com.voltcheck.app;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -19,6 +21,8 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 
 import com.github.mikephil.charting.charts.LineChart;
 import com.github.mikephil.charting.components.XAxis;
@@ -36,6 +40,8 @@ import java.util.Locale;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * MainActivity - Tampilan utama untuk monitoring realtime
@@ -49,7 +55,7 @@ public class MainActivity extends AppCompatActivity {
     private long UPDATE_INTERVAL = 1000; // Default 1 detik, akan diupdate dari Settings
     
     // UI Components
-    private TextView tvCurrentMain, tvMinCurrentLabel, tvMaxCurrentLabel;
+    private TextView tvCurrentMain, tvCurrentUnit, tvMinCurrentLabel, tvMaxCurrentLabel;
     private TextView tvStatus, tvChargingType, tvLevel, tvHealth, tvTechnology, tvCapacity, tvTemperature, tvVoltage;
     private TextView tvManufacturer, tvModel, tvAndroidVersion, tvBuildId;
     private LineChart chartCurrent, chartVoltage, chartTemperature, chartLevel;
@@ -74,6 +80,7 @@ public class MainActivity extends AppCompatActivity {
     private List<Float> currentSamples = new ArrayList<>();
     private float minCurrent = Float.MAX_VALUE;
     private float maxCurrent = Float.MIN_VALUE;
+    private final ExecutorService logExecutor = Executors.newSingleThreadExecutor();
     
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -112,7 +119,16 @@ public class MainActivity extends AppCompatActivity {
         
         // Create notification channels
         NotificationUtil.createNotificationChannels(this);
-        
+
+        // Request notification permission on Android 13+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this,
+                        new String[]{Manifest.permission.POST_NOTIFICATIONS}, 100);
+            }
+        }
+
         // Check compatibility
         checkCompatibility();
     }
@@ -127,6 +143,14 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         // Load refresh interval from settings
         UPDATE_INTERVAL = SettingsActivity.getRefreshInterval(this);
+        if (preferences.getBoolean("background_service", false)) {
+            Intent serviceIntent = new Intent(this, BatteryService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent);
+            } else {
+                startService(serviceIntent);
+            }
+        }
         startMonitoring();
     }
     
@@ -135,6 +159,12 @@ public class MainActivity extends AppCompatActivity {
         super.onPause();
         stopMonitoring();
     }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        logExecutor.shutdownNow();
+    }
     
     /**
      * Initialize all views
@@ -142,6 +172,7 @@ public class MainActivity extends AppCompatActivity {
     private void initializeViews() {
         // Main display
         tvCurrentMain = findViewById(R.id.tvCurrentMain);
+        tvCurrentUnit = findViewById(R.id.tvCurrentUnit);
         tvMinCurrentLabel = findViewById(R.id.tvMinCurrentLabel);
         tvMaxCurrentLabel = findViewById(R.id.tvMaxCurrentLabel);
         
@@ -177,7 +208,10 @@ public class MainActivity extends AppCompatActivity {
     private void initializeDeviceInfo() {
         tvManufacturer.setText(Build.MANUFACTURER);
         tvModel.setText(Build.MODEL);
-        tvAndroidVersion.setText(Build.VERSION.RELEASE + " (" + Build.VERSION.CODENAME + ")");
+        String androidVer = "REL".equals(Build.VERSION.CODENAME)
+                ? Build.VERSION.RELEASE
+                : Build.VERSION.RELEASE + " (" + Build.VERSION.CODENAME + ")";
+        tvAndroidVersion.setText(androidVer);
         tvBuildId.setText(Build.ID);
     }
     
@@ -281,20 +315,32 @@ public class MainActivity extends AppCompatActivity {
      */
     private void updateBatteryInfo() {
         try {
+            Intent batteryStatus = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+
             // Gunakan smoothed current untuk tampilan yang lebih stabil
             float current = getCurrentSmoothed();
-            float voltage = getVoltageNow();
-            float temperature = getTemperature();
-            int level = getBatteryLevel();
-            String chargingType = getChargingType();
-            boolean charging = isCharging();
-            String health = getBatteryHealth();
-            String technology = getBatteryTechnology();
+            if (current != 0f) {
+                isCurrentSupported = true;
+            }
+            float voltage = getVoltageNow(batteryStatus);
+            float temperature = getTemperature(batteryStatus);
+            int level = getBatteryLevel(batteryStatus);
+            String chargingType = getChargingType(batteryStatus);
+            boolean charging = isCharging(batteryStatus);
+            String health = getBatteryHealth(batteryStatus);
+            String technology = getBatteryTechnology(batteryStatus);
             int capacity = getBatteryCapacity();
             
             // Hitung daya (Power) dalam mW
             float power = voltage * Math.abs(current);
             
+            int units = preferences.getInt("units", 0); // 0 = mA, 1 = Ampere
+            boolean decimalPrecision = preferences.getBoolean("decimal_precision", true);
+            String unitSuffix = units == 1 ? " A" : " mA";
+            if (tvCurrentUnit != null) {
+                tvCurrentUnit.setText(unitSuffix);
+            }
+
             // Update main current display
             if (isCurrentSupported) {
                 float displayCurrent;
@@ -303,18 +349,28 @@ public class MainActivity extends AppCompatActivity {
                 } else {
                     displayCurrent = -Math.abs(current);
                 }
-                
-                // Tampilkan angka saja tanpa desimal (sesuai UI mockup)
-                tvCurrentMain.setText(String.format(Locale.US, "%.0f", displayCurrent));
-                
-                // Track min/max
+
+                float shownCurrent = units == 1 ? (displayCurrent / 1000f) : displayCurrent;
+                String mainFormat = units == 1
+                        ? (decimalPrecision ? "%.2f" : "%.1f")
+                        : (decimalPrecision ? "%.1f" : "%.0f");
+                tvCurrentMain.setText(String.format(Locale.US, mainFormat, shownCurrent));
+
+                // Track min/max (disimpan dalam mA, ditampilkan sesuai unit & presisi)
                 if (displayCurrent < minCurrent) {
                     minCurrent = displayCurrent;
-                    tvMinCurrentLabel.setText(String.format("%.0f mA", minCurrent));
                 }
                 if (displayCurrent > maxCurrent) {
                     maxCurrent = displayCurrent;
-                    tvMaxCurrentLabel.setText(String.format("%.0f mA", maxCurrent));
+                }
+                String labelFormat = mainFormat + unitSuffix;
+                if (minCurrent != Float.MAX_VALUE) {
+                    float shownMin = units == 1 ? (minCurrent / 1000f) : minCurrent;
+                    tvMinCurrentLabel.setText(String.format(Locale.US, labelFormat, shownMin));
+                }
+                if (maxCurrent != Float.MIN_VALUE) {
+                    float shownMax = units == 1 ? (maxCurrent / 1000f) : maxCurrent;
+                    tvMaxCurrentLabel.setText(String.format(Locale.US, labelFormat, shownMax));
                 }
             } else {
                 tvCurrentMain.setText("N/A");
@@ -323,7 +379,7 @@ public class MainActivity extends AppCompatActivity {
             // Update battery info
             String statusText = charging ? "Charging" : "Not Charging";
             if (power > 0) {
-                statusText += String.format(" (%.1f W)", power / 1000f);
+                statusText += String.format(Locale.US, " (%.1f W)", power / 1000f);
             }
             
             // Time to Full Calculation
@@ -354,8 +410,8 @@ public class MainActivity extends AppCompatActivity {
             tvHealth.setText(health);
             tvTechnology.setText(technology);
             tvCapacity.setText(capacity + " mAh");
-            tvTemperature.setText(String.format("%.1f °C", temperature));
-            tvVoltage.setText(String.format("%.3f V", voltage));
+            tvTemperature.setText(String.format(Locale.US, decimalPrecision ? "%.1f °C" : "%.0f °C", temperature));
+            tvVoltage.setText(String.format(Locale.US, decimalPrecision ? "%.3f V" : "%.1f V", voltage));
             
             // Update progress bar
             android.widget.ProgressBar progressBar = findViewById(R.id.progressBarCurrent);
@@ -386,9 +442,16 @@ public class MainActivity extends AppCompatActivity {
             // Update charts
             updateCharts(current, voltage, temperature, level);
             
-            // Log data for export (every 10 seconds to avoid too much data)
+            // Log data for export on background thread (every 10 seconds to avoid too much data)
             if (chartIndex % 10 == 0) {
-                BatteryDataLogger.logData(this, current, voltage, temperature, level, statusText);
+                final float logCurrent = current;
+                final float logVoltage = voltage;
+                final float logTemp = temperature;
+                final int logLevel = level;
+                final String logStatus = statusText;
+                logExecutor.execute(() ->
+                        BatteryDataLogger.logData(MainActivity.this, logCurrent, logVoltage, logTemp, logLevel, logStatus)
+                );
             }
             
         } catch (Exception e) {
@@ -489,91 +552,69 @@ public class MainActivity extends AppCompatActivity {
         return sum / currentSamples.size();
     }
     
-    private float getVoltageNow() {
-        try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            Intent batteryStatus = registerReceiver(null, filter);
-            if (batteryStatus != null) {
-                int voltage = batteryStatus.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
-                return voltage / 1000f;
-            }
-        } catch (Exception e) {}
+    private float getVoltageNow(Intent batteryStatus) {
+        if (batteryStatus != null) {
+            int voltage = batteryStatus.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+            return voltage / 1000f;
+        }
         return 0f;
     }
-    
-    private float getTemperature() {
-        try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            Intent batteryStatus = registerReceiver(null, filter);
-            if (batteryStatus != null) {
-                int temp = batteryStatus.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
-                return temp / 10f;
-            }
-        } catch (Exception e) {}
+
+    private float getTemperature(Intent batteryStatus) {
+        if (batteryStatus != null) {
+            int temp = batteryStatus.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+            return temp / 10f;
+        }
         return 0f;
     }
-    
-    private int getBatteryLevel() {
-        try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            Intent batteryStatus = registerReceiver(null, filter);
-            if (batteryStatus != null) {
-                int level = batteryStatus.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-                int scale = batteryStatus.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+
+    private int getBatteryLevel(Intent batteryStatus) {
+        if (batteryStatus != null) {
+            int level = batteryStatus.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = batteryStatus.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            if (level >= 0 && scale > 0) {
                 return (int) ((level / (float) scale) * 100);
             }
-        } catch (Exception e) {}
+        }
         return 0;
     }
-    
-    private String getChargingType() {
-        try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            Intent batteryStatus = registerReceiver(null, filter);
-            if (batteryStatus != null) {
-                int plugged = batteryStatus.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
-                switch (plugged) {
-                    case BatteryManager.BATTERY_PLUGGED_AC: return "AC Charger";
-                    case BatteryManager.BATTERY_PLUGGED_USB: return "USB";
-                    case BatteryManager.BATTERY_PLUGGED_WIRELESS: return "Wireless";
-                    default: return "Battery";
-                }
+
+    private String getChargingType(Intent batteryStatus) {
+        if (batteryStatus != null) {
+            int plugged = batteryStatus.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
+            switch (plugged) {
+                case BatteryManager.BATTERY_PLUGGED_AC: return "AC Charger";
+                case BatteryManager.BATTERY_PLUGGED_USB: return "USB";
+                case BatteryManager.BATTERY_PLUGGED_WIRELESS: return "Wireless";
+                default: return "Battery";
             }
-        } catch (Exception e) {}
+        }
         return "Unknown";
     }
-    
-    private String getBatteryHealth() {
-        try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            Intent batteryStatus = registerReceiver(null, filter);
-            if (batteryStatus != null) {
-                int health = batteryStatus.getIntExtra(BatteryManager.EXTRA_HEALTH, -1);
-                switch (health) {
-                    case BatteryManager.BATTERY_HEALTH_GOOD: return "Good";
-                    case BatteryManager.BATTERY_HEALTH_OVERHEAT: return "Overheat";
-                    case BatteryManager.BATTERY_HEALTH_DEAD: return "Dead";
-                    case BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE: return "Over Voltage";
-                    case BatteryManager.BATTERY_HEALTH_COLD: return "Cold";
-                    default: return "Unknown";
-                }
+
+    private String getBatteryHealth(Intent batteryStatus) {
+        if (batteryStatus != null) {
+            int health = batteryStatus.getIntExtra(BatteryManager.EXTRA_HEALTH, -1);
+            switch (health) {
+                case BatteryManager.BATTERY_HEALTH_GOOD: return "Good";
+                case BatteryManager.BATTERY_HEALTH_OVERHEAT: return "Overheat";
+                case BatteryManager.BATTERY_HEALTH_DEAD: return "Dead";
+                case BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE: return "Over Voltage";
+                case BatteryManager.BATTERY_HEALTH_COLD: return "Cold";
+                default: return "Unknown";
             }
-        } catch (Exception e) {}
+        }
         return "Unknown";
     }
-    
-    private String getBatteryTechnology() {
-        try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            Intent batteryStatus = registerReceiver(null, filter);
-            if (batteryStatus != null) {
-                String tech = batteryStatus.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY);
-                return tech != null ? tech : "Unknown";
-            }
-        } catch (Exception e) {}
+
+    private String getBatteryTechnology(Intent batteryStatus) {
+        if (batteryStatus != null) {
+            String tech = batteryStatus.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY);
+            return tech != null ? tech : "Unknown";
+        }
         return "Unknown";
     }
-    
+
     private int getBatteryCapacity() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -588,17 +629,13 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {}
         return 0;
     }
-    
-    private boolean isCharging() {
-        try {
-            IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-            Intent batteryStatus = registerReceiver(null, filter);
-            if (batteryStatus != null) {
-                int status = batteryStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
-                return status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                       status == BatteryManager.BATTERY_STATUS_FULL;
-            }
-        } catch (Exception e) {}
+
+    private boolean isCharging(Intent batteryStatus) {
+        if (batteryStatus != null) {
+            int status = batteryStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+            return status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                   status == BatteryManager.BATTERY_STATUS_FULL;
+        }
         return false;
     }
     
@@ -624,9 +661,13 @@ public class MainActivity extends AppCompatActivity {
             openSettings();
             return true;
         } else if (id == R.id.action_about) {
+            String versionName = "1.1";
+            try {
+                versionName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (Exception e) {}
             new MaterialAlertDialogBuilder(this)
                 .setTitle("About VoltCheck")
-                .setMessage("VoltCheck v1.0\n\nAplikasi monitoring kesehatan baterai dan analisis charger/kabel.\n\nDeveloped with ❤️")
+                .setMessage("VoltCheck v" + versionName + "\n\nAplikasi monitoring kesehatan baterai dan analisis charger/kabel.\n\nDeveloped with ❤️")
                 .setPositiveButton("OK", null)
                 .show();
             return true;
