@@ -125,6 +125,8 @@
     <string name="set_full_alarm">Full Charge Alarm</string>
     <string name="set_alarm_level">Alarm Level</string>
     <string name="set_alert_100">Alert at 100%</string>
+    <string name="set_alarm_sound">Alarm Sound</string>
+    <string name="set_alarm_sound_default">Default</string>
     <string name="set_bat_info">BATTERY INFO</string>
     <string name="set_almost_full">Almost Full Alert (80%)</string>
     <string name="set_design_cap">Design Capacity (mAh)</string>
