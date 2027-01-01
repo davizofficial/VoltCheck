@@ -3,6 +3,8 @@ package com.voltcheck.app;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,6 +23,8 @@ import android.text.TextWatcher;
 import android.text.Editable;
 import com.google.android.material.slider.Slider;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.SwitchCompat;
 
@@ -53,6 +57,8 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchCompat switchFullChargeAlarm;
     private Slider sliderAlarmLevel;
     private TextView tvAlarmLevel;
+    private TextView tvAlarmSoundValue;
+    private ActivityResultLauncher<Intent> ringtonePickerLauncher;
     
     // UI Components - Battery Info
     private SwitchCompat switchAlmostFull;
@@ -93,7 +99,23 @@ public class SettingsActivity extends AppCompatActivity {
         
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_settings);
-        
+
+        ringtonePickerLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                        Uri uri;
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            uri = result.getData().getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri.class);
+                        } else {
+                            uri = result.getData().getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+                        }
+                        prefs.edit().putString("alarm_sound_uri", uri != null ? uri.toString() : "").apply();
+                        updateAlarmSoundLabel(uri);
+                    }
+                }
+        );
+
         // Initialize views
         initializeViews();
         
@@ -126,6 +148,7 @@ public class SettingsActivity extends AppCompatActivity {
         switchFullChargeAlarm = findViewById(R.id.switchFullChargeAlarm);
         sliderAlarmLevel = findViewById(R.id.sliderAlarmLevel);
         tvAlarmLevel = findViewById(R.id.tvAlarmLevel);
+        tvAlarmSoundValue = findViewById(R.id.tvAlarmSoundValue);
         
         // Battery Info
         switchAlmostFull = findViewById(R.id.switchAlmostFull);
@@ -184,6 +207,9 @@ public class SettingsActivity extends AppCompatActivity {
         int savedAlarmLevel = prefs.getInt("alarm_level", 100);
         sliderAlarmLevel.setValue(savedAlarmLevel);
         tvAlarmLevel.setText(String.format(getString(R.string.alarm_level_format), savedAlarmLevel));
+
+        String savedSoundUri = prefs.getString("alarm_sound_uri", "");
+        updateAlarmSoundLabel(savedSoundUri.isEmpty() ? null : Uri.parse(savedSoundUri));
         
         // Load Almost Full Alert
         switchAlmostFull.setChecked(prefs.getBoolean("alert_almost_full", false));
@@ -396,6 +422,26 @@ public class SettingsActivity extends AppCompatActivity {
             tvAlarmLevel.setText(String.format(getString(R.string.alarm_level_format), level));
             prefs.edit().putInt("alarm_level", level).apply();
         });
+
+        // Alarm Sound Picker
+        findViewById(R.id.itemAlarmSound).setOnClickListener(v -> {
+            try {
+                String savedUriStr = prefs.getString("alarm_sound_uri", "");
+                Uri existingUri = savedUriStr.isEmpty()
+                        ? RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                        : Uri.parse(savedUriStr);
+
+                Intent intent = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
+                intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL);
+                intent.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, getString(R.string.set_alarm_sound));
+                intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true);
+                intent.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false);
+                intent.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri);
+                ringtonePickerLauncher.launch(intent);
+            } catch (Exception e) {
+                Toast.makeText(this, "Unable to open sound picker", Toast.LENGTH_SHORT).show();
+            }
+        });
         
         // Almost Full Alert Switch
         switchAlmostFull.setOnCheckedChangeListener((buttonView, isChecked) -> {
@@ -486,6 +532,27 @@ public class SettingsActivity extends AppCompatActivity {
         findViewById(R.id.btnPrivacyPolicy).setOnClickListener(v -> showPrivacyPolicy());
     }
     
+    private void updateAlarmSoundLabel(Uri uri) {
+        if (tvAlarmSoundValue == null) return;
+        if (uri == null) {
+            tvAlarmSoundValue.setText(getString(R.string.set_alarm_sound_default));
+            return;
+        }
+        try {
+            Ringtone ringtone = RingtoneManager.getRingtone(this, uri);
+            if (ringtone != null) {
+                String title = ringtone.getTitle(this);
+                tvAlarmSoundValue.setText(title != null && !title.isEmpty()
+                        ? title
+                        : getString(R.string.set_alarm_sound_default));
+            } else {
+                tvAlarmSoundValue.setText(getString(R.string.set_alarm_sound_default));
+            }
+        } catch (Exception e) {
+            tvAlarmSoundValue.setText(getString(R.string.set_alarm_sound_default));
+        }
+    }
+
     /**
      * Show privacy policy dialog
      */
