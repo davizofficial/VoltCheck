@@ -23,5 +23,9 @@
 -keep class * implements com.google.gson.JsonSerializer
 -keep class * implements com.google.gson.JsonDeserializer
 
+# Keep app components & WorkManager workers for release builds
+-keep class com.voltcheck.app.** { *; }
+-keep class * extends androidx.work.Worker { *; }
+
 # Keep model classes
 -keep class com.voltcheck.app.models.** { *; }
