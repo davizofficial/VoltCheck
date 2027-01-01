@@ -126,6 +126,8 @@
     <string name="set_full_alarm">Alarm Terisi Penuh</string>
     <string name="set_alarm_level">Level Alarm</string>
     <string name="set_alert_100">Peringatan di 100%</string>
+    <string name="set_alarm_sound">Suara Alarm</string>
+    <string name="set_alarm_sound_default">Default</string>
     <string name="set_bat_info">INFO BATERAI</string>
     <string name="set_almost_full">Peringatan Hampir Penuh (80%)</string>
     <string name="set_design_cap">Kapasitas Desain (mAh)</string>
